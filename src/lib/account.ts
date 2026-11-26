@@ -22,7 +22,7 @@ async function bootstrap() {
   if (!email.success || !passwordHash || !/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(passwordHash)) return;
   // Serialize first-account creation; environment changes never modify existing accounts.
   await prisma.$transaction(async tx => {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(43892017)`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(43892017)::text`;
     if (await tx.admin.findFirst({ select: { id: true } })) return;
     await tx.admin.create({ data: { id: "initial-admin", email: email.data, passwordHash } });
   });

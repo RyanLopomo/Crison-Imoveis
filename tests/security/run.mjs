@@ -18,6 +18,7 @@ const temporary = await mkdtemp(path.join(tmpdir(), 'crison-security-'));
 const dbPort = await freePort(), appPort = await freePort();
 let password = randomBytes(24).toString('hex')+'aA!';
 const email = 'audit-admin@example.invalid', otherEmail = 'other-admin@example.invalid';
+const bootstrapEmail = 'bootstrap-admin@example.invalid';
 const dbPassword = randomBytes(24).toString('hex'), authSecret = randomBytes(32).toString('hex');
 const database = new EmbeddedPostgres({ databaseDir:path.join(temporary,'db'), port:dbPort, user:'audit', password:dbPassword, persistent:true, postgresFlags:['-h','127.0.0.1'], onLog:()=>{}, onError:()=>{} });
 let child, db, browser;
@@ -36,11 +37,14 @@ try {
  await database.initialise();await database.start();await database.createDatabase('crison_audit');
  db=database.getPgClient('crison_audit','127.0.0.1');await db.connect();
  for(const folder of (await readdir('prisma/migrations')).filter(x=>/^\d/.test(x)).sort())await db.query(await readFile(path.join('prisma/migrations',folder,'migration.sql'),'utf8'));
- await db.query('INSERT INTO "Admin" (id,name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,$4,NOW()),($5,$6,$7,$8,NOW())',['audit-admin','Audit Admin',email,await hash(password,12),'other-admin','Other Admin',otherEmail,await hash(randomBytes(32).toString('hex'),12)]);
  await new Promise(r=>mail.listen(0,'127.0.0.1',r));
  const dbURL=`postgresql://audit:${dbPassword}@127.0.0.1:${dbPort}/crison_audit`;
  const base=`http://127.0.0.1:${appPort}`;
- child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-p',String(appPort),'--hostname','127.0.0.1'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'production',VERCEL:'',DATABASE_URL:dbURL,DIRECT_URL:dbURL,AUTH_SECRET:authSecret,ADMIN_EMAIL:'unused-bootstrap@example.invalid',ADMIN_PASSWORD_HASH:await hash(randomBytes(32).toString('hex'),12),RESEND_API_KEY:randomBytes(24).toString('hex'),BLOB_READ_WRITE_TOKEN:'',NEXT_PUBLIC_APP_URL:`https://localhost:${appPort}`,EMAIL_FROM:'Audit <sender@example.invalid>',RESEND_BASE_URL:`http://127.0.0.1:${mail.address().port}`,NODE_OPTIONS:`--require="${path.resolve('tests/security/mail-preload.cjs').split(path.sep).join('/')}"`},stdio:['ignore','pipe','pipe']});
+ const bootstrapHash=await hash(randomBytes(32).toString('hex'),12);
+ const envFiles=await Promise.all(['.env.production.local','.env.local','.env.production','.env'].map(file=>readFile(file,'utf8').catch(()=>'')));
+ // Next's .env expansion must not interpret the generated bcrypt fixture's dollar signs.
+ const bootstrapEnvHash=envFiles.some(text=>/^\s*ADMIN_PASSWORD_HASH\s*=/m.test(text))?bootstrapHash.replaceAll('$','\\$'):bootstrapHash;
+ child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-p',String(appPort),'--hostname','127.0.0.1'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'production',VERCEL:'',DATABASE_URL:dbURL,DIRECT_URL:dbURL,AUTH_SECRET:authSecret,ADMIN_EMAIL:bootstrapEmail,ADMIN_PASSWORD_HASH:bootstrapEnvHash,RESEND_API_KEY:randomBytes(24).toString('hex'),BLOB_READ_WRITE_TOKEN:'',NEXT_PUBLIC_APP_URL:`https://localhost:${appPort}`,EMAIL_FROM:'Audit <sender@example.invalid>',RESEND_BASE_URL:`http://127.0.0.1:${mail.address().port}`,NODE_OPTIONS:`--require="${path.resolve('tests/security/mail-preload.cjs').split(path.sep).join('/')}"`},stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',c=>{serverOutput+=c.toString()});child.stderr.on('data',c=>{serverOutput+=c.toString()});
  let ready=false;for(let i=0;i<120;i++){try{await fetch(base+'/admin/login');ready=true;break;}catch{await new Promise(r=>setTimeout(r,250));}}if(!ready)console.log(serverOutput.slice(-4000).split(authSecret).join('[redacted]').split(dbPassword).join('[redacted]').split(password).join('[redacted]'));assert.ok(ready,'Local server unavailable');
  async function request(url,body,cookie,method,extra={}){
@@ -49,6 +53,14 @@ try {
  const clearLimits=()=>db.query('DELETE FROM "AuthRateLimit"');
  async function login(){await clearLimits();const r=await request('/api/admin/login',{email,password});check(r.status===200,'Valid login');const header=r.headers.get('set-cookie');check(/httponly/i.test(header)&&/secure/i.test(header)&&/samesite=strict/i.test(header),'Cookie flags');return header.split(';')[0];}
  const status=async(url,expected,body,cookie,method,extra)=>{const r=await request(url,body,cookie,method,extra);const responseText=await r.text();check(r.status===expected,`${method||'request'} ${url}: expected ${expected}, got ${r.status}${r.status!==expected ? ' '+responseText : ''}`);};
+ // Exercise the advisory lock and first-account creation before seeding other admins.
+ await status('/api/admin/account/forgot-password',200,{email:bootstrapEmail});
+ for(let i=0;i<80&&sent.length===0;i++)await new Promise(r=>setTimeout(r,100));
+ if(sent.length===0)console.log('Bootstrap regression diagnostics',JSON.stringify({adminCount:(await db.query('SELECT count(*)::int AS n FROM "Admin"')).rows[0].n,tokenCount:(await db.query('SELECT count(*)::int AS n FROM "AccountToken"')).rows[0].n,prismaErrorLogged:serverOutput.includes('prisma:error'),voidTypeError:serverOutput.includes("type 'void'")}));
+ check(sent.length===1&&sent[0].to[0]===bootstrapEmail,'First-account bootstrap reaches recovery email delivery');
+ check((await db.query('SELECT email FROM "Admin" WHERE id=$1',['initial-admin'])).rows[0]?.email===bootstrapEmail,'First-account bootstrap persists the configured admin');
+ await db.query('DELETE FROM "Admin" WHERE id=$1 AND email=$2',['initial-admin',bootstrapEmail]);
+ await db.query('INSERT INTO "Admin" (id,name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,$4,NOW()),($5,$6,$7,$8,NOW())',['audit-admin','Audit Admin',email,await hash(password,12),'other-admin','Other Admin',otherEmail,await hash(randomBytes(32).toString('hex'),12)]);
  for(const page of ['/admin','/admin/novo-imovel','/admin/imoveis','/admin/configuracoes'])await status(page,307);
  for(const endpoint of ['/api/admin/properties','/api/admin/upload'])await status(endpoint,401,endpoint.endsWith('upload')?{}:undefined);
  await status('/api/properties',401,{},undefined,'POST');await status('/api/properties/audit-missing',401,{},undefined,'PATCH');await status('/api/properties/audit-missing',401,{},undefined,'DELETE');

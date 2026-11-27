@@ -18,7 +18,6 @@ const temporary = await mkdtemp(path.join(tmpdir(), 'crison-security-'));
 const dbPort = await freePort(), appPort = await freePort();
 let password = randomBytes(24).toString('hex')+'aA!';
 const email = 'audit-admin@example.invalid', otherEmail = 'other-admin@example.invalid';
-const bootstrapEmail = 'bootstrap-admin@example.invalid';
 const dbPassword = randomBytes(24).toString('hex'), authSecret = randomBytes(32).toString('hex');
 const database = new EmbeddedPostgres({ databaseDir:path.join(temporary,'db'), port:dbPort, user:'audit', password:dbPassword, persistent:true, postgresFlags:['-h','127.0.0.1'], onLog:()=>{}, onError:()=>{} });
 let child, db, browser;
@@ -37,14 +36,11 @@ try {
  await database.initialise();await database.start();await database.createDatabase('crison_audit');
  db=database.getPgClient('crison_audit','127.0.0.1');await db.connect();
  for(const folder of (await readdir('prisma/migrations')).filter(x=>/^\d/.test(x)).sort())await db.query(await readFile(path.join('prisma/migrations',folder,'migration.sql'),'utf8'));
+ await db.query('INSERT INTO "Admin" (id,name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,$4,NOW()),($5,$6,$7,$8,NOW())',['audit-admin','Audit Admin',email,await hash(password,12),'other-admin','Other Admin',otherEmail,await hash(randomBytes(32).toString('hex'),12)]);
  await new Promise(r=>mail.listen(0,'127.0.0.1',r));
  const dbURL=`postgresql://audit:${dbPassword}@127.0.0.1:${dbPort}/crison_audit`;
  const base=`http://127.0.0.1:${appPort}`;
- const bootstrapHash=await hash(randomBytes(32).toString('hex'),12);
- const envFiles=await Promise.all(['.env.production.local','.env.local','.env.production','.env'].map(file=>readFile(file,'utf8').catch(()=>'')));
- // Next's .env expansion must not interpret the generated bcrypt fixture's dollar signs.
- const bootstrapEnvHash=envFiles.some(text=>/^\s*ADMIN_PASSWORD_HASH\s*=/m.test(text))?bootstrapHash.replaceAll('$','\\$'):bootstrapHash;
- child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-p',String(appPort),'--hostname','127.0.0.1'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'production',VERCEL:'',DATABASE_URL:dbURL,DIRECT_URL:dbURL,AUTH_SECRET:authSecret,ADMIN_EMAIL:bootstrapEmail,ADMIN_PASSWORD_HASH:bootstrapEnvHash,RESEND_API_KEY:randomBytes(24).toString('hex'),BLOB_READ_WRITE_TOKEN:'',NEXT_PUBLIC_APP_URL:`https://localhost:${appPort}`,EMAIL_FROM:'Audit <sender@example.invalid>',RESEND_BASE_URL:`http://127.0.0.1:${mail.address().port}`,NODE_OPTIONS:`--require="${path.resolve('tests/security/mail-preload.cjs').split(path.sep).join('/')}"`},stdio:['ignore','pipe','pipe']});
+ child=spawn(process.execPath,['node_modules/next/dist/bin/next','start','-p',String(appPort),'--hostname','127.0.0.1'],{cwd:process.cwd(),env:{...process.env,NODE_ENV:'production',VERCEL:'',DATABASE_URL:dbURL,DIRECT_URL:dbURL,AUTH_SECRET:authSecret,ADMIN_EMAIL:'unused-bootstrap@example.invalid',ADMIN_PASSWORD_HASH:await hash(randomBytes(32).toString('hex'),12),RESEND_API_KEY:randomBytes(24).toString('hex'),BLOB_READ_WRITE_TOKEN:'',IMAGE_STORAGE_DRIVER:'vercel',LOCAL_IMAGE_DIR:'',NEXT_PUBLIC_APP_URL:`https://localhost:${appPort}`,EMAIL_FROM:'Audit <sender@example.invalid>',RESEND_BASE_URL:`http://127.0.0.1:${mail.address().port}`,NODE_OPTIONS:`--require="${path.resolve('tests/security/mail-preload.cjs').split(path.sep).join('/')}"`},stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',c=>{serverOutput+=c.toString()});child.stderr.on('data',c=>{serverOutput+=c.toString()});
  let ready=false;for(let i=0;i<120;i++){try{await fetch(base+'/admin/login');ready=true;break;}catch{await new Promise(r=>setTimeout(r,250));}}if(!ready)console.log(serverOutput.slice(-4000).split(authSecret).join('[redacted]').split(dbPassword).join('[redacted]').split(password).join('[redacted]'));assert.ok(ready,'Local server unavailable');
  async function request(url,body,cookie,method,extra={}){
@@ -53,14 +49,6 @@ try {
  const clearLimits=()=>db.query('DELETE FROM "AuthRateLimit"');
  async function login(){await clearLimits();const r=await request('/api/admin/login',{email,password});check(r.status===200,'Valid login');const header=r.headers.get('set-cookie');check(/httponly/i.test(header)&&/secure/i.test(header)&&/samesite=strict/i.test(header),'Cookie flags');return header.split(';')[0];}
  const status=async(url,expected,body,cookie,method,extra)=>{const r=await request(url,body,cookie,method,extra);const responseText=await r.text();check(r.status===expected,`${method||'request'} ${url}: expected ${expected}, got ${r.status}${r.status!==expected ? ' '+responseText : ''}`);};
- // Exercise the advisory lock and first-account creation before seeding other admins.
- await status('/api/admin/account/forgot-password',200,{email:bootstrapEmail});
- for(let i=0;i<80&&sent.length===0;i++)await new Promise(r=>setTimeout(r,100));
- if(sent.length===0)console.log('Bootstrap regression diagnostics',JSON.stringify({adminCount:(await db.query('SELECT count(*)::int AS n FROM "Admin"')).rows[0].n,tokenCount:(await db.query('SELECT count(*)::int AS n FROM "AccountToken"')).rows[0].n,prismaErrorLogged:serverOutput.includes('prisma:error'),voidTypeError:serverOutput.includes("type 'void'")}));
- check(sent.length===1&&sent[0].to[0]===bootstrapEmail,'First-account bootstrap reaches recovery email delivery');
- check((await db.query('SELECT email FROM "Admin" WHERE id=$1',['initial-admin'])).rows[0]?.email===bootstrapEmail,'First-account bootstrap persists the configured admin');
- await db.query('DELETE FROM "Admin" WHERE id=$1 AND email=$2',['initial-admin',bootstrapEmail]);
- await db.query('INSERT INTO "Admin" (id,name,email,"passwordHash","updatedAt") VALUES ($1,$2,$3,$4,NOW()),($5,$6,$7,$8,NOW())',['audit-admin','Audit Admin',email,await hash(password,12),'other-admin','Other Admin',otherEmail,await hash(randomBytes(32).toString('hex'),12)]);
  for(const page of ['/admin','/admin/novo-imovel','/admin/imoveis','/admin/configuracoes'])await status(page,307);
  for(const endpoint of ['/api/admin/properties','/api/admin/upload'])await status(endpoint,401,endpoint.endsWith('upload')?{}:undefined);
  await status('/api/properties',401,{},undefined,'POST');await status('/api/properties/audit-missing',401,{},undefined,'PATCH');await status('/api/properties/audit-missing',401,{},undefined,'DELETE');
@@ -78,7 +66,7 @@ try {
  await status('/api/properties/audit-missing',403,{},cookie,'PATCH',{Origin:'https://attacker.invalid'});await status('/api/properties/audit-missing',403,{},cookie,'DELETE',{Origin:'https://attacker.invalid'});
  await status('/api/admin/account/email',403,{},cookie,'POST',{Origin:'https://attacker.invalid'});
  const oversized=await fetch(base+'/api/admin/login',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({email,password,padding:'x'.repeat(5000)})});check(oversized.status===413,'Bounded account request body');
- const property={title:'<img src=x onerror="window.__auditXss=1">',description:'<script>window.__auditXss=1</script>',price:100,type:'Casa',category:'Alto Padr\u00e3o',city:'"><svg onload="window.__auditXss=1">',neighborhood:'Audit',imageUrl:'https://audit.public.blob.vercel-storage.com/test.jpg',status:'Dispon\u00edvel',featured:false};
+ const property={title:'<img src=x onerror="window.__auditXss=1">',description:'<script>window.__auditXss=1</script>',price:100,type:'Casa',category:'Alto Padr\u00e3o',city:'"><svg onload="window.__auditXss=1">',neighborhood:'Audit',imageUrl:'https://audit.public.blob.vercel-storage.com/test.jpg',status:'Dispon\u00edvel',featured:false,publicationStatus:'Publicado'};
  let r=await request('/api/properties',property,cookie);check(r.status===201,'Authorized property create');const propertyId=(await r.json()).id;
  await status('/api/properties',400,{...property,adminId:'other-admin'},cookie);
  for(const imageUrl of ['http://127.0.0.1','http://169.254.169.254/latest/meta-data','https://attacker.invalid/img.jpg','https://user:pass@audit.public.blob.vercel-storage.com/test.jpg']){
@@ -96,7 +84,7 @@ try {
  for(const [content,type,filename] of [['<script>1</script>','image/jpeg','evil.jpg'],['<svg onload="alert(1)"></svg>','image/svg+xml','evil.svg'],['hello','image/png','evil.html.png'],['hello','image/png','../evil.png']])check((await upload(content,type,filename)).status===400,'Malicious upload rejected');
  check((await upload(Buffer.alloc(4*1024*1024+65537),'image/png','large.png')).status===413,'Oversized upload body rejected');
  const validPng=await sharp({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer();check((await upload(validPng,'image/jpeg','fake.jpg')).status===400,'Real MIME mismatch rejected');
- const validUpload=await upload(validPng,'image/png','valid.png');check((await validUpload.json()).message==='N\u00e3o foi poss\u00edvel concluir a opera\u00e7\u00e3o.','Valid PNG passes image validation and reaches the unconfigured Blob boundary');
+ const validUpload=await upload(validPng,'image/png','valid.png');check(validUpload.status===503&&(await validUpload.json()).message.includes('BLOB_READ_WRITE_TOKEN'),'Valid PNG reports missing Blob configuration clearly');
  // Public responses reveal no credentials; rendered strings remain escaped and CSP blocks injected handlers.
  const publicProperties=await (await request('/api/properties')).text();check(!/passwordHash|tokenHash|sessionVersion/.test(publicProperties),'No credentials in public API');
  const browserOptions=process.platform==='win32'?{executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'}:{};

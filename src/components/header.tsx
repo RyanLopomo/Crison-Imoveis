@@ -1,4 +1,5 @@
 import { Building2 } from "lucide-react";
+import Link from "next/link";
 
 export function Header() {
   return (
@@ -13,19 +14,19 @@ export function Header() {
         </div>
 
         <nav className="hidden items-center gap-8 text-sm text-white/70 md:flex">
-          <a href="#inicio" className="hover:text-[#D6A84F]">Início</a>
-          <a href="#imoveis" className="hover:text-[#D6A84F]">Imóveis</a>
-          <a href="#tipos" className="hover:text-[#D6A84F]">Categorias</a>
-          <a href="#sobre" className="hover:text-[#D6A84F]">Sobre</a>
-          <a href="#contato" className="hover:text-[#D6A84F]">Contato</a>
+          <Link href="/#inicio" prefetch={false} className="hover:text-[#D6A84F]">Início</Link>
+          <Link href="/imoveis" prefetch={false} className="hover:text-[#D6A84F]">Imóveis</Link>
+          <Link href="/#tipos" prefetch={false} className="hover:text-[#D6A84F]">Categorias</Link>
+          <Link href="/#sobre" prefetch={false} className="hover:text-[#D6A84F]">Sobre</Link>
+          <Link href="/#contato" prefetch={false} className="hover:text-[#D6A84F]">Contato</Link>
         </nav>
 
-        <a
-          href="#contato"
+        <Link
+          href="/#contato"
           className="rounded-full border border-[#D6A84F]/60 px-5 py-3 text-sm font-medium text-[#D6A84F] transition hover:bg-[#D6A84F] hover:text-black"
         >
           Tenho Interesse
-        </a>
+        </Link>
       </div>
     </header>
   );

@@ -49,11 +49,11 @@ export async function rateLimit(key: string, maximum: number) {
   if (entry.count > maximum) throw new PublicError("Muitas tentativas. Aguarde alguns minutos.", 429);
   if (randomBytes(1)[0] < 4) await prisma.authRateLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
 }
-export async function requireAdminMutation(request: Request, operation: string) {
+export async function requireAdminMutation(request: Request, operation: string, maximum = 30) {
   assertSameOrigin(request);
   const admin = await getAdminSession();
   if (!admin) throw new PublicError("Acesso negado.", 401);
-  await rateLimit(`mutation:${operation}:${admin.id}`, 30);
+  await rateLimit(`mutation:${operation}:${admin.id}`, maximum);
   return admin;
 }
 export function mutationError(error: unknown) {

@@ -1,7 +1,10 @@
 import { jsonBody, mutationError, requireAdminMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { isAllowedImageUrl, propertySchema } from "@/lib/property-validation";
+import { propertyImages, propertySchema, propertyUpdateSchema } from "@/lib/property-validation";
+import { getPublicProperty, propertyEditSelect } from "@/lib/properties";
+import { publicationError } from "@/lib/property-rules";
+import { revalidatePropertyPages } from "@/lib/property-revalidation";
 
 type Params = { params: Promise<{ id: string }> };
 const idSchema = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -10,9 +13,9 @@ export async function GET(_: Request, { params }: Params) {
   const { id } = await params;
   if (!idSchema.test(id)) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
   try {
-    const property = await prisma.property.findFirst({ where: { id, status: "Disponível" } });
+    const property = await getPublicProperty(id);
     if (!property) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
-    return NextResponse.json(property);
+    return NextResponse.json(property, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
     return NextResponse.json({ message: "Erro ao buscar imóvel." }, { status: 500 });
   }
@@ -23,13 +26,23 @@ export async function PATCH(request: Request, { params }: Params) {
   if (!idSchema.test(id)) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
   try {
     await requireAdminMutation(request, "properties");
-    const parsed = propertySchema.safeParse(await jsonBody(request, 16384));
-    if (!parsed.success || !isAllowedImageUrl(parsed.data.imageUrl)) {
+    const input = propertyUpdateSchema.safeParse(await jsonBody(request, 65536));
+    if (!input.success) return NextResponse.json({ message: "Confira os dados informados." }, { status: 400 });
+    const existing = await prisma.property.findUnique({ where: { id }, select: propertyEditSelect });
+    if (!existing) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
+    const images = input.data.imageUrls ?? (input.data.imageUrl ? [input.data.imageUrl, ...existing.imageUrls.filter(url => url !== input.data.imageUrl)] : existing.imageUrls.length ? existing.imageUrls : [existing.imageUrl]);
+    const parsed = propertySchema.safeParse({ ...existing, ...input.data, imageUrls: images, imageUrl: input.data.imageUrl ?? images[0] });
+    const data = parsed.success ? propertyImages(parsed.data, [existing.imageUrl, ...existing.imageUrls]) : null;
+    if (!data) {
       return NextResponse.json({ message: "Confira os dados e a imagem do imóvel." }, { status: 400 });
     }
-    const result = await prisma.property.updateMany({ where: { id }, data: parsed.data });
+    const publication = publicationError(data, existing);
+    if (publication) return NextResponse.json({ message: publication }, { status: 400 });
+    const changes = { ...input.data, ...(input.data.imageUrl !== undefined || input.data.imageUrls !== undefined ? { imageUrl: data.imageUrl, imageUrls: data.imageUrls } : {}) };
+    const result = await prisma.property.updateMany({ where: { id }, data: changes });
     if (result.count === 0) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
     const property = await prisma.property.findUnique({ where: { id } });
+    revalidatePropertyPages();
     return NextResponse.json(property);
   } catch (error) {
     return mutationError(error);
@@ -43,6 +56,7 @@ export async function DELETE(request: Request, { params }: Params) {
     await requireAdminMutation(request, "properties");
     const result = await prisma.property.deleteMany({ where: { id } });
     if (result.count === 0) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
+    revalidatePropertyPages();
     return NextResponse.json({ ok: true });
   } catch (error) {
     return mutationError(error);

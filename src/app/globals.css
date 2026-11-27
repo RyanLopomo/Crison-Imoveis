@@ -46,6 +46,9 @@ body {
   border-color: #d6a84f;
 }
 
+.admin-input.login-password { padding-right: 3.75rem; }
+.login-password::-ms-reveal { display: none; }
+
 .premium-glow {
   box-shadow:
     0 0 0 1px rgb(255 255 255 / 0.08),

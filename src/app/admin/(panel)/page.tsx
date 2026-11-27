@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowUpRight, Plus, Building2, Settings } from "lucide-react";
-import { prisma } from "@/lib/prisma";
+import { getPropertyCounts } from "@/lib/properties";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { redirect } from "next/navigation";
 const shortcuts = [
@@ -10,11 +10,14 @@ const shortcuts = [
 ];
 export default async function AdminPage() {
   if (!(await isAdminAuthenticated())) redirect("/admin/login");
-  const total = await prisma.property.count();
+  const counts = await getPropertyCounts();
   return <div className="space-y-12">
     <section className="border-b border-white/10 pb-10">
       <p className="text-sm text-white/50">Total de imóveis cadastrados</p>
-      <p className="mt-3 font-serif text-6xl text-[#D6A84F]">{total}</p>
+      <p className="mt-3 font-serif text-6xl text-[#D6A84F]" data-count="total">{counts.total}</p>
+      <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{[
+        ["Visíveis no site", counts.visible, "visible"], ["Rascunhos", counts.drafts, "drafts"], ["Reservados", counts.reserved, "reserved"], ["Vendidos", counts.sold, "sold"], ["Despublicados", counts.unpublished, "unpublished"],
+      ].map(([label, value, key]) => <div key={key} className="rounded-xl border border-white/10 p-4"><p className="text-sm text-white/50">{label}</p><p data-count={key} className="mt-2 text-2xl text-[#D6A84F]">{value}</p></div>)}</div>
     </section>
     <section><h2 className="mb-3 text-sm uppercase tracking-widest text-white/40">Acesso rápido</h2>
       <div className="divide-y divide-white/10">{shortcuts.map(({ href, title, description, icon: Icon }) => <Link key={href} href={href} className="group flex items-center gap-4 py-6 transition hover:text-[#D6A84F]">

@@ -1,5 +1,26 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Publicação e fonte única dos imóveis
+
+Home, catálogo, painel, filtros e contadores consultam o PostgreSQL. Novos cadastros entram como rascunho; use **Publicar imóvel** explicitamente. Somente **Publicado + Disponível** fica visível. **Reservado**, **Vendido**, **Alugado** e **Despublicado** ficam fora das consultas públicas. Destaques exigem também a marcação **Imóvel em destaque**; a home mostra três, pela última atualização e ID em caso de empate. Os demais ficam no catálogo filtrado por destaque.
+
+Aplique as migrations antes de iniciar a nova versão. A migration de publicação é aditiva e preserva a visibilidade dos disponíveis já existentes. APIs públicas/administrativas possuem paginação e cabeçalhos X-Total-Count/X-Page/X-Page-Size/X-Total-Pages; dados públicos não usam cache CDN obsoleto. Rode também `npm run test:catalogue`.
+
+O seed demonstrativo foi removido. `npm run db:seed` agora é um alias do importador autorizado, que exige arquivo informado e não grava por padrão. Nenhuma demonstração é importada automaticamente. Veja INTEGRATION_REPORT.md para diagnóstico, validação, importação idempotente, deploy e rollback.
+
+## Galeria de imagens — atualização de 27/11/2026
+
+Consulte `PROJECT_CONTEXT.md` e `UPDATE_REPORT.md` para arquitetura, testes e limites atuais; `SECURITY_AUDIT.md` registra uma auditoria anterior.
+
+- Aplique `npm run db:migrate` antes de executar esta versão; a migration da galeria é aditiva e preserva as capas existentes.
+- Produção Vercel: `IMAGE_STORAGE_DRIVER=vercel`, store Blob público e `BLOB_READ_WRITE_TOKEN` privado no backend. Não habilite escrita pública. Sem a configuração, o upload informa HTTP 503 e a causa.
+- Desenvolvimento local ou servidor com disco persistente: `IMAGE_STORAGE_DRIVER=local`; `LOCAL_IMAGE_DIR` é opcional e o padrão é `.local/uploads`. Esse modo é bloqueado na Vercel. Não use filesystem temporário para fotos permanentes.
+- As fotos locais não são transferidas automaticamente ao Blob ao mudar de ambiente. Preserve o volume e suas referências ou importe as fotos antes do deploy.
+- JPG/JPEG, PNG, WebP e AVIF, até 4 MiB e 40 megapixels; conversão real para WebP, orientação corrigida, metadados removidos e lado maior de até 2.560 pixels. HEIC/HEIF e BMP exigem exportação para outro formato nesta instalação.
+- Selecione, arraste ou cole fotos; confira as prévias e clique em **Enviar fotos**. Até vinte fotos, com retry/cancelamento individuais, ordenação e seleção da capa. Fotos com falha não são incluídas ao salvar; as concluídas permanecem preservadas.
+- Execute `npm run lint`, `npm run typecheck`, `npm run build`, `npm run test:security`, `npm run test:media` e `npm audit`. As suítes usam bancos/arquivos temporários e não alteram dados de produção. No Windows, use `npm.cmd` se a política do PowerShell bloquear `npm.ps1`.
+
+
 ## Getting Started
 
 First, run the development server:

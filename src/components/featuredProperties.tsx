@@ -2,10 +2,11 @@
 
 import { motion } from "framer-motion";
 import { MapPin } from "lucide-react";
-import { featuredProperties } from "@/data/properties";
-import { createWhatsappLink } from "../data/site";
+import type { PublicProperty } from "@/lib/properties";
+import { propertyContactLink } from "@/lib/property-contact";
+import Image from "next/image";
 
-export function FeaturedProperties() {
+export function FeaturedProperties({ properties, loadError = false }: { properties: PublicProperty[]; loadError?: boolean }) {
   return (
     <section id="imoveis" className="bg-[#0D0D0D] px-6 py-28">
       <div className="mx-auto max-w-7xl">
@@ -20,17 +21,18 @@ export function FeaturedProperties() {
           </div>
 
           <a
-            href="#contato"
+            href="/imoveis?destaque=1"
             className="rounded-full border border-white/15 px-6 py-3 text-sm font-semibold text-white/80 transition hover:border-[#D6A84F] hover:text-[#D6A84F]"
           >
-            Quero receber opções
+            Ver todos os destaques
           </a>
         </div>
 
         <div className="grid gap-6 lg:grid-cols-3">
-          {featuredProperties.map((property, index) => (
+          {properties.map((property, index) => (
             <motion.article
-              key={property.title}
+              key={property.id}
+              data-property-id={property.id}
               initial={{ opacity: 0, y: 35 }}
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true }}
@@ -38,9 +40,8 @@ export function FeaturedProperties() {
               className="group overflow-hidden rounded-[2rem] border border-white/10 bg-black transition hover:-translate-y-1 hover:border-[#D6A84F]/50"
             >
               <div
-                className="h-72 bg-cover bg-center transition duration-700 group-hover:scale-105"
-                style={{ backgroundImage: `url(${property.image})` }}
-              />
+                className="relative h-72 overflow-hidden transition duration-700 group-hover:scale-105"
+              ><Image src={property.imageUrl} alt={property.title} fill sizes="(max-width: 1024px) 100vw, 33vw" className="object-cover" /></div>
 
               <div className="p-7">
                 <span className="rounded-full bg-[#D6A84F]/10 px-4 py-2 text-xs font-semibold uppercase tracking-widest text-[#D6A84F]">
@@ -51,18 +52,17 @@ export function FeaturedProperties() {
 
                 <div className="mt-4 flex items-center gap-2 text-white/60">
                   <MapPin className="h-4 w-4" />
-                  {property.location}
+                  {property.city} — {property.neighborhood}
                 </div>
 
                 <p className="mt-6 text-2xl font-semibold text-[#D6A84F]">
-                  {property.price}
+                  R$ {property.price.toLocaleString("pt-BR")}
                 </p>
 
                 <a
-                  href={createWhatsappLink(
-                    `Olá, tenho interesse no imóvel: ${property.title}.`
-                  )}
+                  href={propertyContactLink(property)}
                   target="_blank"
+                  rel="noopener noreferrer"
                   className="mt-7 block w-full rounded-full bg-white px-5 py-4 text-center font-bold text-black transition hover:bg-[#D6A84F]"
                 >
                   Tenho interesse
@@ -71,6 +71,7 @@ export function FeaturedProperties() {
             </motion.article>
           ))}
         </div>
+        {loadError ? <p role="alert" className="rounded-2xl border border-amber-300/20 p-8 text-amber-100">Não foi possível carregar os destaques. Tente atualizar a página em alguns instantes.</p> : properties.length === 0 && <p className="rounded-2xl border border-white/10 p-8 text-white/60">Não há imóveis em destaque disponíveis neste momento. <a href="/imoveis" className="text-[#D6A84F] underline">Consultar o catálogo</a></p>}
       </div>
     </section>
   );

@@ -2,6 +2,16 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  images: {
+    qualities: [75],
+    localPatterns: [{ pathname: "/api/media/*", search: "" }],
+    remotePatterns: [
+      { protocol: "https", hostname: "*.public.blob.vercel-storage.com" },
+      { protocol: "https", hostname: "*.blob.vercel-storage.com" },
+      { protocol: "https", hostname: "images.unsplash.com" },
+    ],
+    maximumRedirects: 0,
+  },
   logging: {
     incomingRequests: { ignore: [/\/admin\/(?:reset-password|confirm-email)(?:\?|\/|$)/] },
     serverFunctions: false,

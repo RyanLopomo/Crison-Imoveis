@@ -1,377 +1,165 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { motion } from "framer-motion";
 import { ImageUpload } from "./ImageUpload";
 import { useRouter } from "next/navigation";
-
+import { ADMIN_PROPERTY_FILTERS, FEATURED_ORDER_DESCRIPTION, isPublicProperty, PROPERTY_STATUSES, PROPERTY_TYPES } from "@/lib/property-rules";
+import type { AdminPropertyFilter } from "@/lib/property-rules";
 
 type Property = {
-  id: string;
-  title: string;
-  description: string;
-  price: number;
-  type: string;
-  category: string;
-  city: string;
-  neighborhood: string;
-  imageUrl: string;
-  featured: boolean;
-  status: string;
+  id: string; title: string; description: string; price: number; type: string; category: string; city: string; neighborhood: string;
+  imageUrl: string; imageUrls: string[]; featured: boolean; status: string; publicationStatus: string; updatedAt: string;
 };
+const initialForm = { title: "", description: "", price: "", type: "Casa", category: "Médio Padrão", city: "", neighborhood: "", imageUrl: "", imageUrls: [] as string[], featured: false, status: "Disponível", publicationStatus: "Rascunho" };
+function errorMessage(cause: unknown) {
+  if (cause instanceof DOMException && ["TimeoutError", "AbortError"].includes(cause.name)) return "O servidor demorou para confirmar. Confira a listagem antes de tentar novamente; seus dados foram preservados.";
+  if (cause instanceof TypeError) return "Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.";
+  return cause instanceof Error ? cause.message : "Não foi possível concluir a operação.";
+}
+async function mutation(url: string, method: string, body?: unknown) {
+  const response = await fetch(url, { method, headers: body === undefined ? {} : { "Content-Type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000) });
+  let data; try { data = await response.json(); } catch { throw new Error("O servidor não conseguiu confirmar a operação. Consulte a listagem antes de tentar novamente."); }
+  if (!response.ok) throw new Error(response.status === 401 ? "Sua sessão expirou. Entre novamente em outra aba para preservar o formulário." : data.message || "Confira os dados e tente novamente.");
+  return data;
+}
 
-const initialForm = {
-  title: "",
-  description: "",
-  price: "",
-  type: "Casa",
-  category: "Médio Padrão",
-  city: "",
-  neighborhood: "",
-  imageUrl: "",
-  featured: false,
-  status: "Disponível",
-};
-
-export function AdminProperties({ mode }: { mode: "create" | "list" }) {
+export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; savedId?: string }) {
+  const router = useRouter();
   const [properties, setProperties] = useState<Property[]>([]);
   const [form, setForm] = useState(initialForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [listLoading, setListLoading] = useState(true);
-  const router = useRouter();
+  const [notice, setNotice] = useState("");
+  const [listLoading, setListLoading] = useState(mode === "list");
+  const [listError, setListError] = useState("");
+  const [filter, setFilter] = useState<AdminPropertyFilter>("Todos");
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, totalPages: 1, page: 1 });
+  const [revision, setRevision] = useState(0);
+  const [imagesBusy, setImagesBusy] = useState(false);
+  const [imageVersion, setImageVersion] = useState(0);
+  const announcedSaved = useRef(false);
+  const changeImages = useCallback((urls: string[]) => setForm(previous => ({ ...previous, imageUrls: urls, imageUrl: urls[0] || "" })), []);
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/admin/properties", { cache: "no-store" }).then(async (response) => {
-      if (response.status === 401) { router.replace("/admin/login"); return null; }
-      if (!response.ok) throw new Error();
-      return response.json();
-    }).then((data) => { if (active && data) setProperties(data); }).catch(() => { if (active) setError("Não foi possível carregar os imóveis."); }).finally(() => { if (active) setListLoading(false); });
-    return () => { active = false; };
-  }, [router]);
+    if (mode !== "list") return;
+    const controller = new AbortController();
+    fetch(`/api/admin/properties?page=${page}&pageSize=20&filtro=${encodeURIComponent(filter)}`, { cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20000)]) }).then(async response => {
+      if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(response.status === 401 ? "Sua sessão expirou. Entre novamente para consultar os imóveis." : data.message || "Não foi possível carregar os imóveis."); }
+      const data = await response.json();
+      if (!Array.isArray(data)) throw new Error("O servidor retornou uma listagem inválida.");
+      if (!controller.signal.aborted) {
+        setProperties(data); setListError("");
+        if (savedId && !announcedSaved.current && data.some((property: Property) => property.id === savedId)) { announcedSaved.current = true; setNotice("Imóvel cadastrado com sucesso."); }
+        setPagination({ total: Number(response.headers.get("X-Total-Count")), totalPages: Number(response.headers.get("X-Total-Pages")) || 1, page: Number(response.headers.get("X-Page")) || 1 });
+      }
+    }).catch(cause => { if (!controller.signal.aborted) setListError(errorMessage(cause)); }).finally(() => { if (!controller.signal.aborted) setListLoading(false); });
+    return () => controller.abort();
+  }, [mode, page, filter, revision, savedId]);
 
-  async function handleCreate(event: React.FormEvent) {
-    event.preventDefault();
-    if (loading) return;
-    setLoading(true);
-    setError("");
+  function refreshList() { setListLoading(true); setRevision(value => value + 1); router.refresh(); }
+  function resetForm() { setEditingId(null); setForm(initialForm); setImagesBusy(false); setImageVersion(value => value + 1); }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); if (loading) return;
+    if (imagesBusy || !form.imageUrl) { setError("Envie pelo menos uma foto e aguarde os envios antes de salvar."); return; }
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const publicationStatus = submitter instanceof HTMLButtonElement && submitter.value ? submitter.value : form.publicationStatus;
+    setLoading(true); setError(""); setNotice("");
     try {
-    const response = await fetch("/api/properties", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(form),
-    });
-    if (!response.ok) throw new Error("Confira os dados e tente novamente.");
-
-    setForm(initialForm);
-    setProperties(await (await fetch("/api/admin/properties", { cache: "no-store" })).json());
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Não foi possível cadastrar o imóvel.");
-    } finally {
-    setLoading(false);
-    }
+      const data = await mutation(editingId ? `/api/properties/${editingId}` : "/api/properties", editingId ? "PATCH" : "POST", { ...form, publicationStatus });
+      if (!data.id) throw new Error("O servidor não confirmou o identificador do imóvel. Consulte a listagem antes de tentar novamente.");
+      if (mode === "create") {
+        router.push(`/admin/imoveis?salvo=${encodeURIComponent(data.id)}`); router.refresh();
+      } else {
+        resetForm(); setNotice("Imóvel atualizado com sucesso."); refreshList();
+      }
+    } catch (cause) { setError(errorMessage(cause)); }
+    finally { setLoading(false); }
   }
-
-  async function handleUpdate(event: React.FormEvent) {
-    event.preventDefault();
-    if (!editingId) return;
-    if (loading) return;
-
-    setLoading(true);
-    setError("");
-    try {
-    const response = await fetch(`/api/properties/${editingId}`, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(form),
-    });
-    if (!response.ok) throw new Error("Confira os dados e tente novamente.");
-
-    setEditingId(null);
-    setForm(initialForm);
-    setProperties(await (await fetch("/api/admin/properties", { cache: "no-store" })).json());
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Não foi possível atualizar o imóvel.");
-    } finally {
-    setLoading(false);
-    }
-  }
-
-  function handleEdit(property: Property) {
-    setEditingId(property.id);
-
-    setForm({
-      title: property.title,
-      description: property.description,
-      price: String(property.price),
-      type: property.type,
-      category: property.category,
-      city: property.city,
-      neighborhood: property.neighborhood,
-      imageUrl: property.imageUrl,
-      featured: property.featured,
-      status: property.status,
-    });
-
+  function edit(property: Property) {
+    setEditingId(property.id); setError(""); setNotice(""); setImagesBusy(false);
+    setForm({ title: property.title, description: property.description, price: String(property.price), type: property.type, category: property.category, city: property.city, neighborhood: property.neighborhood, imageUrl: property.imageUrl, imageUrls: property.imageUrls?.length ? property.imageUrls : [property.imageUrl], status: property.status, publicationStatus: property.publicationStatus, featured: property.featured });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
-
-  async function handleDelete(id: string) {
-    if (loading) return;
-    const confirmDelete = confirm("Deseja excluir este imóvel?");
-    if (!confirmDelete) return;
-
-    setLoading(true);
-    setError("");
+  async function quickUpdate(property: Property, change: { featured?: boolean; publicationStatus?: string }) {
+    if (loading) return; setLoading(true); setError(""); setNotice("");
     try {
-      const response = await fetch(`/api/properties/${id}`, { method: "DELETE" });
-      if (!response.ok) throw new Error();
-      setProperties(await (await fetch("/api/admin/properties", { cache: "no-store" })).json());
-    } catch {
-      setError("Não foi possível excluir o imóvel.");
-    } finally { setLoading(false); }
+      await mutation(`/api/properties/${property.id}`, "PATCH", change);
+      setNotice(change.featured !== undefined ? change.featured ? "Imóvel marcado como destaque." : "Destaque removido." : change.publicationStatus === "Publicado" ? "Imóvel publicado com sucesso." : "Imóvel despublicado com sucesso.");
+      refreshList();
+    } catch (cause) { setError(errorMessage(cause)); } finally { setLoading(false); }
   }
-
-  function cancelEdit() {
-    setEditingId(null);
-    setForm(initialForm);
+  async function remove(id: string) {
+    if (loading || !confirm("Deseja excluir este imóvel?")) return;
+    setLoading(true); setError(""); setNotice("");
+    try { await mutation(`/api/properties/${id}`, "DELETE"); setNotice("Imóvel excluído com sucesso."); refreshList(); }
+    catch (cause) { setError(errorMessage(cause)); } finally { setLoading(false); }
   }
-
-  return (
-    <section className="space-y-8">
-      {mode === "list" && !editingId && error && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
-      <div className="space-y-8">
-        {/* FORM */}
-        {(mode === "create" || editingId) && <motion.form
-          onSubmit={editingId ? handleUpdate : handleCreate}
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="max-w-3xl rounded-2xl border border-white/10 bg-white/[0.02] p-5 sm:p-8"
-        >
-          {error && <p role="alert" className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}</p>}
-          <div className="mb-6 flex items-center gap-3">
-            <Plus className="text-[#D6A84F]" />
-            <h2 className="font-serif text-3xl">
-              {editingId ? "Editar imóvel" : "Novo imóvel"}
-            </h2>
-          </div>
-
-          <div className="space-y-4">
-            <input
-              required
-              placeholder="Título do imóvel"
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              className="admin-input"
-            />
-
-            <textarea
-              required
-              placeholder="Descrição"
-              value={form.description}
-              onChange={(e) =>
-                setForm({ ...form, description: e.target.value })
-              }
-              className="admin-input min-h-28 resize-none"
-            />
-
-            <input
-              required
-              type="number"
-              placeholder="Preço"
-              value={form.price}
-              onChange={(e) => setForm({ ...form, price: e.target.value })}
-              className="admin-input"
-            />
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <select
-                value={form.type}
-                onChange={(e) => setForm({ ...form, type: e.target.value })}
-                className="admin-input"
-              >
-                <option>Casa</option>
-                <option>Apartamento</option>
-                <option>Terreno</option>
-                <option>Fazenda</option>
-              </select>
-
-              <select
-                value={form.category}
-                onChange={(e) =>
-                  setForm({ ...form, category: e.target.value })
-                }
-                className="admin-input"
-              >
-                <option>Minha Casa Minha Vida</option>
-                <option>Médio Padrão</option>
-                <option>Alto Padrão</option>
-                <option>Terreno</option>
-                <option>Fazenda</option>
-              </select>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                required
-                placeholder="Cidade"
-                value={form.city}
-                onChange={(e) => setForm({ ...form, city: e.target.value })}
-                className="admin-input"
-              />
-
-              <input
-                required
-                placeholder="Bairro"
-                value={form.neighborhood}
-                onChange={(e) =>
-                  setForm({ ...form, neighborhood: e.target.value })
-                }
-                className="admin-input"
-              />
-            </div>
-
-            <ImageUpload
-              onUpload={(url) => setForm({ ...form, imageUrl: url })}
-            />
-
-            <select
-              value={form.status}
-              onChange={(e) => setForm({ ...form, status: e.target.value })}
-              className="admin-input"
-            >
-              <option>Disponível</option>
-              <option>Vendido</option>
-              <option>Alugado</option>
-            </select>
-
-            {/* PREVIEW COM ANIMAÇÃO */}
-            {form.imageUrl && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="h-44 rounded-2xl border border-white/10 bg-cover bg-center"
-                style={{ backgroundImage: `url(${form.imageUrl})` }}
-              />
-            )}
-
-            <label className="flex items-center gap-3 text-sm text-white/70">
-              <input
-                type="checkbox"
-                checked={form.featured}
-                onChange={(e) =>
-                  setForm({ ...form, featured: e.target.checked })
-                }
-              />
-              Marcar como destaque
-            </label>
-
-            {editingId && (
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                type="button"
-                onClick={cancelEdit}
-                className="w-full rounded-xl border border-white/20 px-5 py-3 text-white/70 transition hover:bg-white hover:text-black"
-              >
-                Cancelar edição
-              </motion.button>
-            )}
-
-            <motion.button
-              whileTap={{ scale: 0.95 }}
-              disabled={loading}
-              className="w-full rounded-xl bg-[#D6A84F] px-5 py-4 font-bold text-black transition hover:bg-white"
-            >
-              {loading
-                ? editingId
-                  ? "Atualizando..."
-                  : "Cadastrando..."
-                : editingId
-                ? "Atualizar imóvel"
-                : "Cadastrar imóvel"}
-            </motion.button>
-          </div>
-        </motion.form>}
-
-        {/* LISTA */}
-        {mode === "list" && <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="min-w-0"
-        >
-
-
-          <div className="space-y-4">
-            {listLoading && <p className="rounded-xl border border-white/10 p-6 text-white/50">Carregando imóveis...</p>}
-            {properties.map((property, index) => (
-              <motion.div
-                key={property.id}
-                initial={{ opacity: 0, y: 25 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: index * 0.05 }}
-
-                className="grid gap-4 rounded-2xl border border-white/10 bg-black/40 p-4 md:grid-cols-[120px_1fr_auto]"
-              >
-                <div
-                  className="h-28 rounded-xl bg-cover bg-center transition group-hover:scale-105"
-                  style={{ backgroundImage: `url(${property.imageUrl})` }}
-                />
-
-                <div>
-                  <p className="text-xs uppercase tracking-widest text-[#D6A84F]">
-                    {property.category}
-                  </p>
-
-                  <h3 className="mt-1 break-words text-xl font-semibold">
-                    {property.title}
-                  </h3>
-
-                  <p className="mt-2 text-sm text-white/50">
-                    {property.city} - {property.neighborhood}
-                  </p>
-
-                  <p className="mt-2 font-bold text-[#D6A84F]">
-                    R$ {property.price.toLocaleString("pt-BR")}
-                  </p>
-                </div>
-
-                <div className="flex gap-2">
-                  <motion.button
-                    whileTap={{ scale: 0.9 }}
-                    onClick={() => handleEdit(property)}
-                    aria-label="Editar imóvel"
-                    className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 text-white/70 transition hover:bg-white hover:text-black"
-                  >
-                    <Pencil size={18} />
-                  </motion.button>
-
-                  <motion.button
-                    whileTap={{ scale: 0.9 }}
-                    onClick={() => handleDelete(property.id)}
-                    aria-label="Excluir imóvel"
-                    className="flex h-11 w-11 items-center justify-center rounded-full border border-red-500/30 text-red-400 transition hover:bg-red-500 hover:text-white"
-                  >
-                    <Trash2 size={18} />
-                  </motion.button>
-                </div>
-              </motion.div>
-            ))}
-
-            {!listLoading && properties.length === 0 && (
-              <p className="rounded-xl border border-white/10 p-6 text-white/50">
-                Nenhum imóvel cadastrado ainda.
-              </p>
-            )}
-          </div>
-        </motion.div>}
+  const outline = "min-h-11 rounded-xl border border-white/20 px-5 py-3 text-sm text-white/80 transition hover:border-[#D6A84F] hover:text-[#D6A84F] disabled:opacity-40";
+  const submitClass = "min-h-11 rounded-xl bg-[#D6A84F] px-5 py-4 font-bold text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-50";
+  return <section className="space-y-8">
+    {notice && <p role="status" className="rounded-xl border border-green-500/20 bg-green-500/5 p-3 text-sm text-green-300">{notice}</p>}
+    {error && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error} <a href="/admin/login" target="_blank" rel="noopener" className="underline">Abrir login em outra aba</a></p>}
+    {(mode === "create" || editingId) && <motion.form onSubmit={save} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl rounded-2xl border border-white/10 bg-white/[0.02] p-5 sm:p-8">
+      <div className="mb-6 flex items-center gap-3"><Plus className="text-[#D6A84F]" /><h2 className="font-serif text-3xl">{editingId ? "Editar imóvel" : "Novo imóvel"}</h2></div>
+      <p className="mb-6 text-sm text-white/60">Publicação: <strong className="text-[#D6A84F]">{form.publicationStatus}</strong>. Somente imóveis publicados e disponíveis aparecem no site.</p>
+      <div className="space-y-4">
+        <input required maxLength={120} aria-label="Título do imóvel" placeholder="Título do imóvel" value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} className="admin-input" />
+        <textarea required maxLength={3000} aria-label="Descrição" placeholder="Descrição" value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} className="admin-input min-h-28 resize-none" />
+        <input required type="number" min={1} max={2000000000} aria-label="Preço" placeholder="Preço" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} className="admin-input" />
+        <div className="grid gap-3 sm:grid-cols-2">
+          <select aria-label="Tipo de imóvel" value={form.type} onChange={event => setForm({ ...form, type: event.target.value })} className="admin-input">{PROPERTY_TYPES.map(type => <option key={type}>{type}</option>)}</select>
+          <select aria-label="Categoria" value={form.category} onChange={event => setForm({ ...form, category: event.target.value })} className="admin-input">{["Minha Casa Minha Vida", "Médio Padrão", "Alto Padrão", "Terreno", "Fazenda"].map(category => <option key={category}>{category}</option>)}</select>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <input required maxLength={100} aria-label="Cidade" placeholder="Cidade" value={form.city} onChange={event => setForm({ ...form, city: event.target.value })} className="admin-input" />
+          <input required maxLength={100} aria-label="Bairro" placeholder="Bairro" value={form.neighborhood} onChange={event => setForm({ ...form, neighborhood: event.target.value })} className="admin-input" />
+        </div>
+        <ImageUpload key={`${editingId || "new"}-${imageVersion}`} initialUrls={form.imageUrls} onChange={changeImages} onBusyChange={setImagesBusy} />
+        <label className="block space-y-2 text-sm text-white/70"><span>Disponibilidade</span><select aria-label="Disponibilidade" value={form.status} onChange={event => setForm({ ...form, status: event.target.value })} className="admin-input">{PROPERTY_STATUSES.map(status => <option key={status}>{status}</option>)}</select></label>
+        <div className="rounded-xl border border-[#D6A84F]/20 bg-[#D6A84F]/5 p-4">
+          <label className="flex min-h-11 items-center gap-3 text-sm text-white/90"><input type="checkbox" checked={form.featured} onChange={event => setForm({ ...form, featured: event.target.checked })} className="h-4 w-4 accent-[#D6A84F]" />Imóvel em destaque</label>
+          <p className="mt-1 text-sm text-white/60">Exibir este imóvel na seção de oportunidades selecionadas da página inicial.</p>
+          <p className="mt-3 text-xs leading-5 text-white/45">{FEATURED_ORDER_DESCRIPTION}</p>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {editingId ? <button type="submit" disabled={loading || imagesBusy} className={submitClass}>{loading ? "Salvando..." : "Atualizar imóvel"}</button> : <button type="submit" value="Rascunho" disabled={loading || imagesBusy} className={outline}>Salvar rascunho</button>}
+          {form.publicationStatus === "Publicado" ? <button type="submit" value="Despublicado" disabled={loading || imagesBusy} className={outline}>Despublicar imóvel</button> : <button type="submit" value="Publicado" disabled={loading || imagesBusy || form.status !== "Disponível"} className={submitClass}>Publicar imóvel</button>}
+        </div>
+        {form.status !== "Disponível" && <p className="text-xs text-amber-200">Imóveis reservados, vendidos e alugados ficam fora do site. Para publicar, altere a disponibilidade para Disponível.</p>}
+        {editingId && <button type="button" onClick={() => { resetForm(); setError(""); }} disabled={loading} className={`${outline} w-full`}>Cancelar edição</button>}
       </div>
-    </section>
-  );
+    </motion.form>}
+    {mode === "list" && <div className="space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <label className="block max-w-xs flex-1 space-y-2 text-sm text-white/70"><span>Filtrar imóveis cadastrados</span><select aria-label="Filtrar imóveis cadastrados" value={filter} onChange={event => { setListLoading(true); setFilter(event.target.value as AdminPropertyFilter); setPage(1); }} className="admin-input">{ADMIN_PROPERTY_FILTERS.map(value => <option key={value}>{value}</option>)}</select></label>
+        <a href="/admin/novo-imovel" className="rounded-full bg-[#D6A84F] px-5 py-3 text-sm font-semibold text-black">Novo imóvel</a>
+      </div>
+      <p className="text-xs leading-5 text-white/45">Publicação e disponibilidade são independentes. “Publicados” inclui reservados, vendidos e alugados, que permanecem ocultos no site. {FEATURED_ORDER_DESCRIPTION}</p>
+      {listLoading && <p role="status" className="rounded-xl border border-white/10 p-6 text-white/50">Carregando imóveis...</p>}
+      {listError && <p role="alert" className="rounded-xl border border-red-500/20 p-4 text-red-300">{listError} <button type="button" onClick={refreshList} className="underline">Tentar novamente</button></p>}
+      {!listLoading && !listError && <p role="status" className="text-sm text-white/60">{pagination.total} {pagination.total === 1 ? "imóvel encontrado" : "imóveis encontrados"}</p>}
+      {!listLoading && !listError && properties.map((property, index) => <motion.div data-admin-property-id={property.id} key={property.id} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: Math.min(index * 0.03, 0.3) }} className="grid gap-4 rounded-2xl border border-white/10 bg-black/40 p-4 md:grid-cols-[120px_1fr]">
+        <div className="h-28 rounded-xl bg-cover bg-center" style={{ backgroundImage: `url(${property.imageUrl})` }} />
+        <div className="min-w-0 space-y-3">
+          <div><p className="text-xs uppercase tracking-widest text-[#D6A84F]">{property.category}</p><h3 className="mt-1 break-words text-xl font-semibold">{property.title}</h3><p className="mt-2 text-sm text-white/50">{property.city} — {property.neighborhood}</p><p className="mt-2 font-bold text-[#D6A84F]">R$ {property.price.toLocaleString("pt-BR")}</p></div>
+          <div className="flex flex-wrap items-center gap-2 text-xs"><span className="rounded-full border border-white/15 px-3 py-1">{property.publicationStatus}</span><span className="rounded-full border border-white/15 px-3 py-1">{property.status}</span>{property.featured && <span className="flex items-center gap-1 rounded-full bg-[#D6A84F]/10 px-3 py-1 text-[#D6A84F]"><Star size={12} />Destaque</span>}<span className={isPublicProperty(property) ? "text-green-300" : "text-white/40"}>{isPublicProperty(property) ? "Visível no site" : "Fora do site"}</span></div>
+          <p className="text-xs text-white/40">Atualizado em <time dateTime={property.updatedAt}>{new Date(property.updatedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })}</time></p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={() => edit(property)} disabled={loading} aria-label="Editar imóvel" className={outline}><Pencil size={17} /></button>
+            <button type="button" onClick={() => quickUpdate(property, { publicationStatus: property.publicationStatus === "Publicado" ? "Despublicado" : "Publicado" })} disabled={loading || property.publicationStatus !== "Publicado" && property.status !== "Disponível"} className={outline}>{property.publicationStatus === "Publicado" ? "Despublicar imóvel" : "Publicar imóvel"}</button>
+            <button type="button" onClick={() => quickUpdate(property, { featured: !property.featured })} disabled={loading} className={outline}>{property.featured ? "Remover destaque" : "Marcar destaque"}</button>
+            <button type="button" onClick={() => remove(property.id)} disabled={loading} aria-label="Excluir imóvel" className={`${outline} text-red-300`}><Trash2 size={17} /></button>
+          </div>
+        </div>
+      </motion.div>)}
+      {!listLoading && !listError && properties.length === 0 && <p className="rounded-xl border border-white/10 p-6 text-white/50">Nenhum imóvel encontrado neste filtro.</p>}
+      {pagination.totalPages > 1 && <nav aria-label="Páginas dos imóveis cadastrados" className="flex flex-wrap items-center justify-center gap-3 text-sm">
+        <button type="button" disabled={listLoading || pagination.page <= 1} onClick={() => { setListLoading(true); setPage(pagination.page - 1); }} className={outline}>Página anterior</button><span>Página {pagination.page} de {pagination.totalPages}</span><button type="button" disabled={listLoading || pagination.page >= pagination.totalPages} onClick={() => { setListLoading(true); setPage(pagination.page + 1); }} className={outline}>Próxima página</button>
+      </nav>}
+    </div>}
+  </section>;
 }

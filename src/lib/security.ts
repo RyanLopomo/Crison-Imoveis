@@ -56,6 +56,31 @@ export async function requireAdminMutation(request: Request, operation: string, 
   await rateLimit(`mutation:${operation}:${admin.id}`, maximum);
   return admin;
 }
-export function mutationError(error: unknown) {
-  return NextResponse.json({ message: error instanceof PublicError ? error.message : "Não foi possível concluir a operação." }, { status: error instanceof PublicError ? error.status : 400 });
+// Client address as seen by the Vercel edge. Never trust plain X-Forwarded-For: clients can set it.
+export function clientIp(request: Request) {
+  return process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() || "unknown" : "local";
+}
+// Best-effort, per-instance limiter for public reads. It avoids a database write per request;
+// a platform firewall rule is still the durable protection against floods.
+const publicHits = new Map<string, { count: number; resetAt: number }>();
+export function publicRateLimit(request: Request, scope: string, maximum = 120, windowMs = 60_000) {
+  const now = Date.now();
+  if (publicHits.size > 10_000) for (const [key, hit] of publicHits) if (hit.resetAt <= now) publicHits.delete(key);
+  const key = `${scope}:${clientIp(request)}`;
+  const hit = publicHits.get(key);
+  if (!hit || hit.resetAt <= now) { publicHits.set(key, { count: 1, resetAt: now + windowMs }); return; }
+  if (++hit.count > maximum) throw new PublicError("Muitas requisições. Aguarde um instante.", 429);
+}
+// Log unexpected failures for the operator without leaking secrets or request data.
+export function logServerError(context: string, error: unknown) {
+  const detail = error instanceof Error ? error : new Error(String(error));
+  const rawCode = (detail as Error & { code?: unknown }).code;
+  const code = typeof rawCode === "string" ? rawCode : undefined;
+  const message = detail.message.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s@/]*@/gi, "<redacted>@").slice(0, 500);
+  console.error(`[${context}] ${detail.name}${code ? ` ${code}` : ""}: ${message}`);
+}
+export function mutationError(error: unknown, context = "api") {
+  if (error instanceof PublicError) return NextResponse.json({ message: error.message }, { status: error.status });
+  logServerError(context, error);
+  return NextResponse.json({ message: "Não foi possível concluir a operação. Tente novamente." }, { status: 500 });
 }

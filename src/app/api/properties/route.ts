@@ -1,4 +1,4 @@
-import { jsonBody, mutationError, requireAdminMutation } from "@/lib/security";
+import { jsonBody, mutationError, publicRateLimit, requireAdminMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { propertyImages, propertySchema } from "@/lib/property-validation";
@@ -9,10 +9,11 @@ import { revalidatePropertyPages } from "@/lib/property-revalidation";
 export const dynamic = "force-dynamic";
 export async function GET(request: Request) {
   try {
+    publicRateLimit(request, "properties:list");
     const result = await getPublicProperties(parseCatalogueQuery(new URL(request.url).searchParams));
     return NextResponse.json(result.items, { headers: paginationHeaders(result) });
   } catch (error) {
-    return mutationError(error);
+    return mutationError(error, "properties:list");
   }
 }
 

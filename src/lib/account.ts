@@ -7,7 +7,7 @@ import { after, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { requiredEnv } from "@/lib/env";
 import { createAdminSession, destroyAdminSession, getAdminSession } from "@/lib/auth";
-import { assertSameOrigin, jsonBody, PublicError, rateLimit as limit } from "@/lib/security";
+import { assertSameOrigin, clientIp, jsonBody, logServerError, PublicError, rateLimit as limit } from "@/lib/security";
 const generic = "Se existir uma conta associada a este e-mail, enviaremos as instruções de recuperação.";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
@@ -48,8 +48,7 @@ export async function accountAction(request: Request, action: string) {
   try {
     if (!["login", "forgot-password", "reset-password", "confirm-email", "profile", "password", "email"].includes(action)) throw new PublicError("Requisição inválida.", 404);
     assertSameOrigin(request);
-    const ip = process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() || "unknown" : "local";
-    await limit(`ip:${action}:${ip}`, action === "login" ? 20 : 10);
+    await limit(`ip:${action}:${clientIp(request)}`, action === "login" ? 20 : 10);
     const body = await jsonBody(request);
     if (action === "login" || action === "forgot-password") {
       const data = (action === "login" ? z.object({ email: emailSchema, password: currentPassword }) : z.object({ email: emailSchema })).parse(body);
@@ -64,7 +63,10 @@ export async function accountAction(request: Request, action: string) {
             });
             await limit(`recovery:${normalizedEmail}`, 3);
             if (admin) await issueToken(admin.id, "reset", admin.email);
-          } catch { /* Keep the public response identical for every account. */ }
+          } catch (error) {
+            // Keep the public response identical for every account; only the operator sees the failure.
+            if (!(error instanceof PublicError)) logServerError("account:forgot-password", error);
+          }
         });
         return NextResponse.json({ message: generic });
       }
@@ -125,6 +127,7 @@ export async function accountAction(request: Request, action: string) {
   } catch (error) {
     if (error instanceof PublicError) return NextResponse.json({ message: error.message }, { status: error.status });
     if (error instanceof z.ZodError) return NextResponse.json({ message: error.issues[0]?.message.startsWith("Use ") || error.issues[0]?.message.startsWith("As senhas") ? error.issues[0].message : "Confira os dados informados." }, { status: 400 });
+    logServerError(`account:${action}`, error);
     return NextResponse.json({ message: "Não foi possível concluir. Tente novamente mais tarde." }, { status: 500 });
   }
 }

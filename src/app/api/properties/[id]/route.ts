@@ -1,4 +1,4 @@
-import { jsonBody, mutationError, requireAdminMutation } from "@/lib/security";
+import { jsonBody, mutationError, publicRateLimit, requireAdminMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { propertyImages, propertySchema, propertyUpdateSchema } from "@/lib/property-validation";
@@ -9,15 +9,16 @@ import { revalidatePropertyPages } from "@/lib/property-revalidation";
 type Params = { params: Promise<{ id: string }> };
 const idSchema = /^[a-zA-Z0-9_-]{1,64}$/;
 
-export async function GET(_: Request, { params }: Params) {
+export async function GET(request: Request, { params }: Params) {
   const { id } = await params;
   if (!idSchema.test(id)) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
   try {
+    publicRateLimit(request, "properties:get");
     const property = await getPublicProperty(id);
     if (!property) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
     return NextResponse.json(property, { headers: { "Cache-Control": "private, no-store" } });
-  } catch {
-    return NextResponse.json({ message: "Erro ao buscar imóvel." }, { status: 500 });
+  } catch (error) {
+    return mutationError(error, "properties:get");
   }
 }
 

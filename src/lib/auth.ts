@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { SignJWT, jwtVerify } from "jose";
+import { SignJWT, errors as joseErrors, jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import { requiredEnv } from "@/lib/env";
 import { prisma } from "@/lib/prisma";
@@ -40,7 +40,12 @@ export async function verifyAdminToken(token?: string) {
     if (!session || session.adminId !== payload.sub || session.expiresAt <= new Date()) return null;
     const admin = await prisma.admin.findUnique({ where: { id: payload.sub }, select: { id: true, name: true, email: true, sessionVersion: true } });
     return admin?.sessionVersion === payload.version ? admin : null;
-  } catch { return null; }
+  } catch (error) {
+    // Invalid or expired tokens are routine. Anything else (database down, missing secret) must
+    // still fail closed, but it has to reach the logs instead of looking like a plain logout.
+    if (!(error instanceof joseErrors.JOSEError)) console.error(`[auth] session check failed: ${error instanceof Error ? `${error.name}: ${error.message.slice(0, 300)}` : "unknown error"}`);
+    return null;
+  }
 }
 export async function isAdminAuthenticated() { return !!(await getAdminSession()); }
 export async function getAdminSession() { return verifyAdminToken((await cookies()).get(COOKIE_NAME)?.value); }

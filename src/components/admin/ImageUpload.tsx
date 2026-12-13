@@ -2,14 +2,17 @@
 
 /* Local object-URL previews must not pass through the Next image optimizer. */
 /* eslint-disable @next/next/no-img-element */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
+import type { Ref } from "react";
 import { ArrowLeft, ArrowRight, Check, ImagePlus, RotateCcw, Star, Trash2, UploadCloud, X } from "lucide-react";
 import { IMAGE_ACCEPT, imageFileError, MAX_PROPERTY_IMAGES } from "@/lib/image-policy";
 
 type Row = { id: string; name: string; preview: string; url?: string; file?: File; hash?: string; status: "ready" | "uploading" | "done" | "error"; progress: number; error?: string };
-type Props = { initialUrls: string[]; onChange: (urls: string[]) => void; onBusyChange: (busy: boolean) => void };
+/** Sends photos still waiting for upload; resolves to the final URLs, or null if any photo could not be sent. */
+export type ImageUploadHandle = { flush: () => Promise<string[] | null>; hasPending: () => boolean };
+type Props = { initialUrls: string[]; onChange: (urls: string[]) => void; onBusyChange: (busy: boolean) => void; uploaderRef?: Ref<ImageUploadHandle> };
 
-export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
+export function ImageUpload({ initialUrls, onChange, onBusyChange, uploaderRef }: Props) {
   const [rows, setRows] = useState<Row[]>(() => initialUrls.map((url, i) => ({ id: `existing-${i}`, name: `Foto ${i + 1}`, preview: url, url, status: "done", progress: 100 })));
   const [message, setMessage] = useState("");
   const [dragging, setDragging] = useState(false);
@@ -20,13 +23,14 @@ export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
   const previews = useRef(new Set<string>());
   const alive = useRef(true);
   const additions = useRef(Promise.resolve());
+  const sending = useRef<Promise<void> | null>(null);
 
   function commit(next: Row[]) {
     if (!alive.current) return;
     current.current = next;
     setRows(next);
     onChange(next.filter(row => row.status === "done" && row.url).map(row => row.url!));
-    onBusyChange(next.some(row => row.status === "ready" || row.status === "uploading"));
+    onBusyChange(next.some(row => row.status === "uploading"));
   }
   function update(id: string, changes: Partial<Row>) { commit(current.current.map(row => row.id === id ? { ...row, ...changes } : row)); }
 
@@ -50,7 +54,7 @@ export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
         commit([...current.current, { id: crypto.randomUUID(), name: file.name, file, hash, preview, status: "ready", progress: 0 }]);
       } catch { warnings.push(`${file.name}: Não foi possível ler esta imagem. Selecione novamente.`); }
     }
-    if (alive.current) { setChecking(false); setMessage(warnings.join(" ")); onBusyChange(current.current.some(row => row.status === "ready" || row.status === "uploading")); }
+    if (alive.current) { setChecking(false); setMessage(warnings.join(" ")); onBusyChange(current.current.some(row => row.status === "uploading")); }
   }
   function enqueue(files: File[]) { additions.current = additions.current.then(() => add(files)); }
 
@@ -98,13 +102,25 @@ export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
       const form = new FormData(); form.append("file", row.file); request.send(form);
     });
   }
-  async function sendReady() {
-    if (requests.current.size) return;
-    const pending = current.current.filter(row => row.status === "ready");
-    let index = 0;
-    const worker = async () => { while (index < pending.length && alive.current) { const row = pending[index++]; if (current.current.some(item => item.id === row.id)) await send(row); } };
-    await Promise.all([worker(), worker()]);
+  function sendReady(): Promise<void> {
+    if (sending.current) return sending.current;
+    const run = async () => {
+      const pending = current.current.filter(row => row.status === "ready");
+      let index = 0;
+      const worker = async () => { while (index < pending.length && alive.current) { const row = pending[index++]; if (current.current.some(item => item.id === row.id && item.status === "ready")) await send(row); } };
+      await Promise.all([worker(), worker()]);
+    };
+    sending.current = run().finally(() => { sending.current = null; });
+    return sending.current;
   }
+  async function flush() {
+    await additions.current;
+    await sendReady();
+    while (requests.current.size && alive.current) await new Promise(resolve => setTimeout(resolve, 100));
+    if (current.current.some(row => row.status !== "done")) return null;
+    return current.current.map(row => row.url!);
+  }
+  useImperativeHandle(uploaderRef, () => ({ flush, hasPending: () => current.current.some(row => row.status === "ready") }));
   function remove(row: Row) {
     requests.current.get(row.id)?.abort();
     commit(current.current.filter(item => item.id !== row.id));
@@ -126,7 +142,7 @@ export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
       <p id="upload-help" className="mx-auto mt-2 max-w-sm text-sm leading-6 text-white/60">Arraste suas imagens, cole com Ctrl+V ou selecione os arquivos.</p>
       <button type="button" onClick={() => input.current?.click()} className="mt-4 min-h-11 rounded-full border border-[#D6A84F]/50 px-5 py-2 text-sm text-[#D6A84F] hover:bg-[#D6A84F]/10 focus-visible:outline-2 focus-visible:outline-[#D6A84F]">Selecionar arquivos</button>
       <input ref={input} aria-label="Selecionar fotos" type="file" multiple accept={IMAGE_ACCEPT} tabIndex={-1} className="sr-only" onChange={event => { enqueue(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-      <p className="mt-3 text-xs leading-5 text-white/40">JPG, JPEG, PNG, WebP ou AVIF · até 4 MB cada · até 20 fotos<br />No Mac, use Cmd+V. Revise as prévias e clique em Enviar fotos.</p>
+      <p className="mt-3 text-xs leading-5 text-white/40">JPG, JPEG, PNG, WebP ou AVIF · até 4 MB cada · até 20 fotos<br />No Mac, use Cmd+V. As fotos pendentes são enviadas ao salvar ou publicar.</p>
     </div>
     {message && <p role="alert" className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-200">{message}</p>}
     <div role="status" aria-live="polite" className="flex flex-wrap items-center justify-between gap-3 text-sm text-white/60">
@@ -155,6 +171,6 @@ export function ImageUpload({ initialUrls, onChange, onBusyChange }: Props) {
       </li>)}
     </ol>}
     {rows.some(row => row.status === "error") && <p className="text-xs leading-5 text-amber-200/80">As fotos com falha não serão salvas. Tente novamente ou remova apenas essas fotos. As concluídas estão preservadas. <a href="/admin/login" target="_blank" rel="noopener" className="underline">Entrar em outra aba</a></p>}
-    {ready > 0 && <p className="text-xs text-white/50">Envie ou remova as fotos pendentes antes de salvar o imóvel.</p>}
+    {ready > 0 && <p className="text-xs text-white/50">As fotos pendentes serão enviadas automaticamente ao salvar ou publicar.</p>}
   </section>;
 }

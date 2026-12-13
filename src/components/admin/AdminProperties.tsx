@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Pencil, Plus, Star, Trash2 } from "lucide-react";
 import { motion } from "framer-motion";
 import { ImageUpload } from "./ImageUpload";
+import type { ImageUploadHandle } from "./ImageUpload";
 import { useRouter } from "next/navigation";
 import { ADMIN_PROPERTY_FILTERS, FEATURED_ORDER_DESCRIPTION, isPublicProperty, PROPERTY_STATUSES, PROPERTY_TYPES } from "@/lib/property-rules";
 import type { AdminPropertyFilter } from "@/lib/property-rules";
@@ -42,6 +43,7 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
   const [imagesBusy, setImagesBusy] = useState(false);
   const [imageVersion, setImageVersion] = useState(0);
   const announcedSaved = useRef(false);
+  const uploader = useRef<ImageUploadHandle | null>(null);
   const changeImages = useCallback((urls: string[]) => setForm(previous => ({ ...previous, imageUrls: urls, imageUrl: urls[0] || "" })), []);
 
   useEffect(() => {
@@ -64,12 +66,19 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
   function resetForm() { setEditingId(null); setForm(initialForm); setImagesBusy(false); setImageVersion(value => value + 1); }
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (loading) return;
-    if (imagesBusy || !form.imageUrl) { setError("Envie pelo menos uma foto e aguarde os envios antes de salvar."); return; }
+    if (imagesBusy) { setError("Aguarde o envio das fotos terminar antes de salvar."); return; }
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const publicationStatus = submitter instanceof HTMLButtonElement && submitter.value ? submitter.value : form.publicationStatus;
     setLoading(true); setError(""); setNotice("");
     try {
-      const data = await mutation(editingId ? `/api/properties/${editingId}` : "/api/properties", editingId ? "PATCH" : "POST", { ...form, publicationStatus });
+      let images = { imageUrl: form.imageUrl, imageUrls: form.imageUrls };
+      if (uploader.current?.hasPending()) {
+        const urls = await uploader.current.flush();
+        if (!urls) throw new Error("Algumas fotos não foram enviadas. Tente reenviar ou remova as fotos com falha antes de salvar.");
+        images = { imageUrl: urls[0] || "", imageUrls: urls };
+      }
+      if (!images.imageUrl) throw new Error("Adicione pelo menos uma foto antes de salvar.");
+      const data = await mutation(editingId ? `/api/properties/${editingId}` : "/api/properties", editingId ? "PATCH" : "POST", { ...form, ...images, publicationStatus });
       if (!data.id) throw new Error("O servidor não confirmou o identificador do imóvel. Consulte a listagem antes de tentar novamente.");
       if (mode === "create") {
         router.push(`/admin/imoveis?salvo=${encodeURIComponent(data.id)}`); router.refresh();
@@ -118,7 +127,7 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
           <input required maxLength={100} aria-label="Cidade" placeholder="Cidade" value={form.city} onChange={event => setForm({ ...form, city: event.target.value })} className="admin-input" />
           <input required maxLength={100} aria-label="Bairro" placeholder="Bairro" value={form.neighborhood} onChange={event => setForm({ ...form, neighborhood: event.target.value })} className="admin-input" />
         </div>
-        <ImageUpload key={`${editingId || "new"}-${imageVersion}`} initialUrls={form.imageUrls} onChange={changeImages} onBusyChange={setImagesBusy} />
+        <ImageUpload key={`${editingId || "new"}-${imageVersion}`} initialUrls={form.imageUrls} onChange={changeImages} onBusyChange={setImagesBusy} uploaderRef={uploader} />
         <label className="block space-y-2 text-sm text-white/70"><span>Disponibilidade</span><select aria-label="Disponibilidade" value={form.status} onChange={event => setForm({ ...form, status: event.target.value })} className="admin-input">{PROPERTY_STATUSES.map(status => <option key={status}>{status}</option>)}</select></label>
         <div className="rounded-xl border border-[#D6A84F]/20 bg-[#D6A84F]/5 p-4">
           <label className="flex min-h-11 items-center gap-3 text-sm text-white/90"><input type="checkbox" checked={form.featured} onChange={event => setForm({ ...form, featured: event.target.checked })} className="h-4 w-4 accent-[#D6A84F]" />Imóvel em destaque</label>

@@ -27,6 +27,36 @@ const propertyInputSchema = z.object({
 export const propertySchema = propertyInputSchema.extend({ status: z.enum(PROPERTY_STATUSES).default("Disponível"), publicationStatus: z.enum(PUBLICATION_STATES).default("Rascunho"), featured: z.boolean().default(false) });
 export const propertyUpdateSchema = propertyInputSchema.partial().refine(value => Object.keys(value).length > 0, "Informe os dados que deseja atualizar.");
 
+const FIELD_MESSAGES: Record<string, string> = {
+  title: "Informe o título do imóvel (até 120 caracteres).",
+  description: "Informe a descrição do imóvel (até 3.000 caracteres).",
+  price: "Informe um preço válido, em reais, entre R$ 1 e R$ 2.000.000.000.",
+  type: "Selecione um tipo de imóvel válido.",
+  category: "Selecione uma categoria válida.",
+  city: "Informe a cidade (até 100 caracteres).",
+  neighborhood: "Informe o bairro (até 100 caracteres).",
+  address: "O endereço deve ter no máximo 200 caracteres.",
+  bedrooms: "Informe um número de quartos válido.",
+  bathrooms: "Informe um número de banheiros válido.",
+  parkingSpots: "Informe um número de vagas válido.",
+  area: "Informe uma área válida.",
+  imageUrl: "Adicione pelo menos uma foto do imóvel.",
+  imageUrls: `Adicione de 1 a ${MAX_PROPERTY_IMAGES} fotos do imóvel.`,
+  status: "Selecione uma disponibilidade válida.",
+  publicationStatus: "Selecione um estado de publicação válido.",
+  featured: "Informe se o imóvel é destaque.",
+};
+export const PROPERTY_IMAGES_ERROR = "Confira as fotos do imóvel: envie-as novamente pelo painel, sem repetir a mesma foto.";
+
+/** Human-readable reason for a rejected property payload. Never echoes unknown keys sent by the client. */
+export function propertyInputError(error: z.ZodError) {
+  for (const issue of error.issues) {
+    const field = issue.path[0];
+    if (typeof field === "string" && FIELD_MESSAGES[field]) return FIELD_MESSAGES[field];
+  }
+  return "Confira os dados informados.";
+}
+
 export function propertyImages(data: z.infer<typeof propertySchema>, existingImages: string[] = []) {
   const images = data.imageUrls ?? [data.imageUrl];
   if (new Set(images).size !== images.length || !images.every(image => isAllowedImageUrl(image) || existingImages.includes(image)) || data.imageUrl !== images[0]) return null;

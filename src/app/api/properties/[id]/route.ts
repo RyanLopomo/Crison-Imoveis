@@ -1,7 +1,7 @@
 import { jsonBody, mutationError, publicRateLimit, requireAdminMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { propertyImages, propertySchema, propertyUpdateSchema } from "@/lib/property-validation";
+import { PROPERTY_IMAGES_ERROR, propertyImages, propertyInputError, propertySchema, propertyUpdateSchema } from "@/lib/property-validation";
 import { getPublicProperty, propertyEditSelect } from "@/lib/properties";
 import { publicationError } from "@/lib/property-rules";
 import { revalidatePropertyPages } from "@/lib/property-revalidation";
@@ -28,15 +28,14 @@ export async function PATCH(request: Request, { params }: Params) {
   try {
     await requireAdminMutation(request, "properties");
     const input = propertyUpdateSchema.safeParse(await jsonBody(request, 65536));
-    if (!input.success) return NextResponse.json({ message: "Confira os dados informados." }, { status: 400 });
+    if (!input.success) return NextResponse.json({ message: propertyInputError(input.error) }, { status: 400 });
     const existing = await prisma.property.findUnique({ where: { id }, select: propertyEditSelect });
     if (!existing) return NextResponse.json({ message: "Imóvel não encontrado." }, { status: 404 });
     const images = input.data.imageUrls ?? (input.data.imageUrl ? [input.data.imageUrl, ...existing.imageUrls.filter(url => url !== input.data.imageUrl)] : existing.imageUrls.length ? existing.imageUrls : [existing.imageUrl]);
     const parsed = propertySchema.safeParse({ ...existing, ...input.data, imageUrls: images, imageUrl: input.data.imageUrl ?? images[0] });
-    const data = parsed.success ? propertyImages(parsed.data, [existing.imageUrl, ...existing.imageUrls]) : null;
-    if (!data) {
-      return NextResponse.json({ message: "Confira os dados e a imagem do imóvel." }, { status: 400 });
-    }
+    if (!parsed.success) return NextResponse.json({ message: propertyInputError(parsed.error) }, { status: 400 });
+    const data = propertyImages(parsed.data, [existing.imageUrl, ...existing.imageUrls]);
+    if (!data) return NextResponse.json({ message: PROPERTY_IMAGES_ERROR }, { status: 400 });
     const publication = publicationError(data, existing);
     if (publication) return NextResponse.json({ message: publication }, { status: 400 });
     const changes = { ...input.data, ...(input.data.imageUrl !== undefined || input.data.imageUrls !== undefined ? { imageUrl: data.imageUrl, imageUrls: data.imageUrls } : {}) };

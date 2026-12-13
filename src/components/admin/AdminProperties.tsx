@@ -6,7 +6,7 @@ import { motion } from "framer-motion";
 import { ImageUpload } from "./ImageUpload";
 import type { ImageUploadHandle } from "./ImageUpload";
 import { useRouter } from "next/navigation";
-import { ADMIN_PROPERTY_FILTERS, FEATURED_ORDER_DESCRIPTION, isPublicProperty, PROPERTY_STATUSES, PROPERTY_TYPES } from "@/lib/property-rules";
+import { ADMIN_PROPERTY_FILTERS, FEATURED_ORDER_DESCRIPTION, isPublicProperty, PROPERTY_STATUSES, PROPERTY_TYPES, publicationError } from "@/lib/property-rules";
 import type { AdminPropertyFilter } from "@/lib/property-rules";
 
 type Property = {
@@ -18,6 +18,24 @@ function errorMessage(cause: unknown) {
   if (cause instanceof DOMException && ["TimeoutError", "AbortError"].includes(cause.name)) return "O servidor demorou para confirmar. Confira a listagem antes de tentar novamente; seus dados foram preservados.";
   if (cause instanceof TypeError) return "Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.";
   return cause instanceof Error ? cause.message : "Não foi possível concluir a operação.";
+}
+/** Digits only, without leading zeros: the form keeps the price as whole reais. */
+function priceDigits(value: string) { return value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 10); }
+function formatPrice(digits: string) { return digits ? Number(digits).toLocaleString("pt-BR") : ""; }
+const PUBLISH_BLOCKED = "A disponibilidade precisa estar como “Disponível” para publicar. Reservados, vendidos e alugados ficam fora do site.";
+function formProblems(form: { title: string; description: string; price: string; city: string; neighborhood: string; status: string }, publicationStatus: string, hasPhotos: boolean, previous?: { publicationStatus: string }) {
+  const problems: string[] = [];
+  if (!form.title.trim()) problems.push("preencha o título");
+  if (!form.description.trim()) problems.push("preencha a descrição");
+  const price = Number(form.price);
+  if (!form.price) problems.push("informe o preço");
+  else if (!Number.isInteger(price) || price < 1 || price > 2_000_000_000) problems.push("informe um preço entre R$ 1 e R$ 2.000.000.000");
+  if (!form.city.trim()) problems.push("preencha a cidade");
+  if (!form.neighborhood.trim()) problems.push("preencha o bairro");
+  if (!hasPhotos) problems.push("adicione pelo menos uma foto");
+  // Same rule as the API: only a property becoming published must be available.
+  if (publicationError({ status: form.status, publicationStatus }, previous)) problems.push("mude a disponibilidade para “Disponível” (imóveis reservados, vendidos e alugados não podem ser publicados)");
+  return problems;
 }
 async function mutation(url: string, method: string, body?: unknown) {
   const response = await fetch(url, { method, headers: body === undefined ? {} : { "Content-Type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(30000) });
@@ -44,6 +62,8 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
   const [imageVersion, setImageVersion] = useState(0);
   const announcedSaved = useRef(false);
   const uploader = useRef<ImageUploadHandle | null>(null);
+  const alertBox = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (error) alertBox.current?.scrollIntoView({ behavior: "smooth", block: "center" }); }, [error]);
   const changeImages = useCallback((urls: string[]) => setForm(previous => ({ ...previous, imageUrls: urls, imageUrl: urls[0] || "" })), []);
 
   useEffect(() => {
@@ -69,6 +89,8 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
     if (imagesBusy) { setError("Aguarde o envio das fotos terminar antes de salvar."); return; }
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const publicationStatus = submitter instanceof HTMLButtonElement && submitter.value ? submitter.value : form.publicationStatus;
+    const problems = formProblems(form, publicationStatus, Boolean(form.imageUrl || uploader.current?.hasPending()), editingId ? { publicationStatus: form.publicationStatus } : undefined);
+    if (problems.length) { setNotice(""); setError(`Não foi possível ${publicationStatus === "Publicado" ? "publicar" : "salvar"}: ${problems.join("; ")}.`); return; }
     setLoading(true); setError(""); setNotice("");
     try {
       let images = { imageUrl: form.imageUrl, imageUrls: form.imageUrls };
@@ -111,14 +133,14 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
   const submitClass = "min-h-11 rounded-xl bg-[#D6A84F] px-5 py-4 font-bold text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-50";
   return <section className="space-y-8">
     {notice && <p role="status" className="rounded-xl border border-green-500/20 bg-green-500/5 p-3 text-sm text-green-300">{notice}</p>}
-    {error && <p role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error} <a href="/admin/login" target="_blank" rel="noopener" className="underline">Abrir login em outra aba</a></p>}
-    {(mode === "create" || editingId) && <motion.form onSubmit={save} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl rounded-2xl border border-white/10 bg-white/[0.02] p-5 sm:p-8">
+    {error && <p ref={alertBox} role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">{error}{/sess[aã]o/i.test(error) && <> <a href="/admin/login" target="_blank" rel="noopener" className="underline">Abrir login em outra aba</a></>}</p>}
+    {(mode === "create" || editingId) && <motion.form noValidate onSubmit={save} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="max-w-3xl rounded-2xl border border-white/10 bg-white/[0.02] p-5 sm:p-8">
       <div className="mb-6 flex items-center gap-3"><Plus className="text-[#D6A84F]" /><h2 className="font-serif text-3xl">{editingId ? "Editar imóvel" : "Novo imóvel"}</h2></div>
       <p className="mb-6 text-sm text-white/60">Publicação: <strong className="text-[#D6A84F]">{form.publicationStatus}</strong>. Somente imóveis publicados e disponíveis aparecem no site.</p>
       <div className="space-y-4">
         <input required maxLength={120} aria-label="Título do imóvel" placeholder="Título do imóvel" value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} className="admin-input" />
         <textarea required maxLength={3000} aria-label="Descrição" placeholder="Descrição" value={form.description} onChange={event => setForm({ ...form, description: event.target.value })} className="admin-input min-h-28 resize-none" />
-        <input required type="number" min={1} max={2000000000} aria-label="Preço" placeholder="Preço" value={form.price} onChange={event => setForm({ ...form, price: event.target.value })} className="admin-input" />
+        <div className="relative"><span aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-white/50">R$</span><input required type="text" inputMode="numeric" autoComplete="off" aria-label="Preço" placeholder="Preço" value={formatPrice(form.price)} onChange={event => setForm({ ...form, price: priceDigits(event.target.value) })} className="admin-input pl-12" /></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <select aria-label="Tipo de imóvel" value={form.type} onChange={event => setForm({ ...form, type: event.target.value })} className="admin-input">{PROPERTY_TYPES.map(type => <option key={type}>{type}</option>)}</select>
           <select aria-label="Categoria" value={form.category} onChange={event => setForm({ ...form, category: event.target.value })} className="admin-input">{["Minha Casa Minha Vida", "Médio Padrão", "Alto Padrão", "Terreno", "Fazenda"].map(category => <option key={category}>{category}</option>)}</select>
@@ -136,9 +158,9 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           {editingId ? <button type="submit" disabled={loading || imagesBusy} className={submitClass}>{loading ? "Salvando..." : "Atualizar imóvel"}</button> : <button type="submit" value="Rascunho" disabled={loading || imagesBusy} className={outline}>Salvar rascunho</button>}
-          {form.publicationStatus === "Publicado" ? <button type="submit" value="Despublicado" disabled={loading || imagesBusy} className={outline}>Despublicar imóvel</button> : <button type="submit" value="Publicado" disabled={loading || imagesBusy || form.status !== "Disponível"} className={submitClass}>Publicar imóvel</button>}
+          {form.publicationStatus === "Publicado" ? <button type="submit" value="Despublicado" disabled={loading || imagesBusy} className={outline}>Despublicar imóvel</button> : <button type="submit" value="Publicado" disabled={loading || imagesBusy} className={submitClass}>Publicar imóvel</button>}
         </div>
-        {form.status !== "Disponível" && <p className="text-xs text-amber-200">Imóveis reservados, vendidos e alugados ficam fora do site. Para publicar, altere a disponibilidade para Disponível.</p>}
+        {form.status !== "Disponível" && <p className="text-xs text-amber-200">{PUBLISH_BLOCKED}</p>}
         {editingId && <button type="button" onClick={() => { resetForm(); setError(""); }} disabled={loading} className={`${outline} w-full`}>Cancelar edição</button>}
       </div>
     </motion.form>}
@@ -159,7 +181,7 @@ export function AdminProperties({ mode, savedId }: { mode: "create" | "list"; sa
           <p className="text-xs text-white/40">Atualizado em <time dateTime={property.updatedAt}>{new Date(property.updatedAt).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" })}</time></p>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => edit(property)} disabled={loading} aria-label="Editar imóvel" className={outline}><Pencil size={17} /></button>
-            <button type="button" onClick={() => quickUpdate(property, { publicationStatus: property.publicationStatus === "Publicado" ? "Despublicado" : "Publicado" })} disabled={loading || property.publicationStatus !== "Publicado" && property.status !== "Disponível"} className={outline}>{property.publicationStatus === "Publicado" ? "Despublicar imóvel" : "Publicar imóvel"}</button>
+            <button type="button" onClick={() => quickUpdate(property, { publicationStatus: property.publicationStatus === "Publicado" ? "Despublicado" : "Publicado" })} disabled={loading} className={outline}>{property.publicationStatus === "Publicado" ? "Despublicar imóvel" : "Publicar imóvel"}</button>
             <button type="button" onClick={() => quickUpdate(property, { featured: !property.featured })} disabled={loading} className={outline}>{property.featured ? "Remover destaque" : "Marcar destaque"}</button>
             <button type="button" onClick={() => remove(property.id)} disabled={loading} aria-label="Excluir imóvel" className={`${outline} text-red-300`}><Trash2 size={17} /></button>
           </div>

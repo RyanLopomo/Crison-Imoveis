@@ -1,7 +1,7 @@
 import { jsonBody, mutationError, publicRateLimit, requireAdminMutation } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { propertyImages, propertySchema } from "@/lib/property-validation";
+import { PROPERTY_IMAGES_ERROR, propertyImages, propertyInputError, propertySchema } from "@/lib/property-validation";
 import { getPublicProperties, paginationHeaders, parseCatalogueQuery } from "@/lib/properties";
 import { publicationError } from "@/lib/property-rules";
 import { revalidatePropertyPages } from "@/lib/property-revalidation";
@@ -22,10 +22,9 @@ export async function POST(request: Request) {
     await requireAdminMutation(request, "properties");
     const input = await jsonBody(request, 65536);
     const parsed = propertySchema.safeParse(input);
-    const data = parsed.success ? propertyImages(parsed.data) : null;
-    if (!data) {
-      return NextResponse.json({ message: "Confira os dados e a imagem do imóvel." }, { status: 400 });
-    }
+    if (!parsed.success) return NextResponse.json({ message: propertyInputError(parsed.error) }, { status: 400 });
+    const data = propertyImages(parsed.data);
+    if (!data) return NextResponse.json({ message: PROPERTY_IMAGES_ERROR }, { status: 400 });
     const publication = publicationError(data);
     if (publication) return NextResponse.json({ message: publication }, { status: 400 });
     const property = await prisma.property.create({ data });

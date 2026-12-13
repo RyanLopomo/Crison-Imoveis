@@ -1,0 +1,72 @@
+# Backup diário do banco de produção (Neon, Postgres 18).
+#
+# Gera um pg_dump, criptografa com GPG (AES-256) e guarda como artifact por 90 dias.
+# Segredos necessários (Settings > Secrets and variables > Actions):
+#   BACKUP_DATABASE_URL  URL DIRETA (sem "-pooler") do banco de produção
+#   BACKUP_PASSPHRASE    senha usada para criptografar o arquivo (guarde-a fora do GitHub)
+#
+# Restaurar:
+#   gpg --decrypt crison-AAAAMMDD-HHMM.dump.gpg > backup.dump
+#   pg_restore --clean --if-exists --no-owner -d "<URL do banco destino>" backup.dump
+name: Backup do banco
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # 03:00 em Brasília
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Verificar segredos
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$PASSPHRASE" ]; then
+            echo "::error::Defina BACKUP_DATABASE_URL e BACKUP_PASSPHRASE nos segredos do repositório."
+            exit 1
+          fi
+
+      - name: Instalar cliente Postgres 18
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-18
+          /usr/lib/postgresql/18/bin/pg_dump --version
+
+      - name: Gerar e criptografar dump
+        env:
+          DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STAMP=$(date -u +%Y%m%d-%H%M)
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+          mkdir -p out
+          /usr/lib/postgresql/18/bin/pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" -f backup.dump
+          /usr/lib/postgresql/18/bin/pg_restore --list backup.dump > /dev/null
+          echo "Tamanho do dump: $(du -h backup.dump | cut -f1)"
+          printf '%s' "$PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 \
+            --symmetric --cipher-algo AES256 -o "out/crison-$STAMP.dump.gpg" backup.dump
+          shred -u backup.dump
+
+      - name: Guardar backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: crison-db-${{ env.STAMP }}
+          path: out/*.gpg
+          retention-days: 90
+          if-no-files-found: error
